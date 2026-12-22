@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://dikrynufhlqzchhwydrr.supabase.co; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>License activation | M!ZERE MELODY VAULT</title>
+<!-- Activation link compatibility update 704; no server or checkout changes. -->
+<style>
+:root{color-scheme:dark;--bg:#080c10;--panel:#121b1e;--line:#2b3b40;--accent:#20dfcf;--muted:#a8c0c6;--danger:#ffb1a5}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f3f6f8;font:16px/1.55 system-ui,-apple-system,sans-serif}
+header{border-bottom:1px solid var(--line)}nav{max-width:1020px;padding:18px 24px;margin:auto;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+nav strong{letter-spacing:.08em;font-size:14px}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+main{max-width:840px;margin:auto;padding:46px 24px 80px}h1{font-size:clamp(32px,6vw,46px);line-height:1.1;margin:0 0 16px}h2{font-size:22px;line-height:1.2;margin:0 0 14px}.muted{color:var(--muted)}p{margin:8px 0 16px}
+section{padding:24px;background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:20px 0}
+button,.button{display:inline-block;appearance:none;border:1px solid var(--accent);background:var(--accent);color:#071310;font:inherit;font-weight:700;padding:10px 16px;border-radius:7px;cursor:pointer;margin:6px 8px 6px 0;text-decoration:none}
+button.secondary,.button.secondary{background:transparent;color:var(--accent)}button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #a6ffeb;outline-offset:4px}
+.notice{border-left:3px solid var(--accent);padding:12px 15px;background:#0b1517;border-radius:5px;margin:12px 0}
+.notice.error{border-color:var(--danger);color:#ffd6ce} .fingerprint{font:600 24px ui-monospace,SFMono-Regular,monospace;letter-spacing:.06em;color:var(--accent);overflow-wrap:anywhere;margin:12px 0 20px}
+.device{border:1px solid var(--line);border-radius:9px;padding:16px;margin:12px 0}.device strong{font-family:ui-monospace,monospace;color:var(--accent)}.device p{font-size:14px;color:var(--muted);margin:5px 0}
+label{display:flex;gap:10px;align-items:start;margin:16px 0}input[type=checkbox]{width:19px;height:19px;accent-color:var(--accent);margin-top:3px;flex-shrink:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><nav><strong>M!ZERE LOVES COMPANY</strong><a href="./#account">Back to my account</a></nav></header>
+<main>
+<h1>Melody Vault licensing</h1>
+<p class="muted">Manage the computers connected to your Melody Vault account. Eligible accounts can activate up to two computers.</p>
+<section aria-labelledby="accountHeading">
+<h2 id="accountHeading">Your account</h2>
+<p id="accountStatus" role="status">Checking account…</p>
+<a id="signIn" class="button" href="./#account" target="_blank" rel="noopener noreferrer" hidden>Sign in to my account</a>
+<button id="refresh" class="secondary" type="button">Refresh account</button>
+<div id="serviceStatus" class="notice" hidden></div>
+</section>
+<section id="activation" aria-labelledby="activationHeading" hidden>
+<h2 id="activationHeading">Activate this computer</h2>
+<p>Compare this code with the one displayed inside your Melody Vault plugin. Only approve a computer you are using.</p>
+<div class="fingerprint" id="activationCode"></div>
+<p id="activationStatus" class="muted"></p>
+<label><input type="checkbox" id="confirmCode"><span>I confirm this code matches my plugin and I want to connect this computer to my signed-in account.</span></label>
+<button id="approve" type="button" disabled>Approve computer</button>
+<button id="dismiss" class="secondary" type="button">Cancel request</button>
+</section>
+<section aria-labelledby="devicesHeading">
+<h2 id="devicesHeading">My registered computers</h2>
+<p id="deviceCount" class="muted">Sign in to view your devices.</p>
+<div id="devices"></div>
+<p class="muted">When you deactivate a computer, online renewal stops. A previously issued offline license may remain usable until its seven-day expiration.</p>
+</section>
+<div id="message" class="notice" role="status" aria-live="polite" hidden></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+(()=>{
+"use strict";
+const $=id=>document.getElementById(id);
+const PROJECT="https://dikrynufhlqzchhwydrr.supabase.co";
+const PUBLIC_KEY="sb_publishable_l7z46KRdOS4Zoq8068JhBQ_UBYR5VVN";
+const API=PROJECT+"/functions/v1/vault-license-v1";
+const STORAGE="mv-activation-request-v1", TTL=15*60*1000;
+const HEX=/^[0-9a-f]{64}$/;
+let request=null, verifiedUser=null, ready=false, access=false, busy=false, refreshing=false, tick=0, lastChecked=0, refreshAgain=false;
+let deviceData=[];
+function showMessage(text,error=false){$("message").hidden=false;$("message").textContent=text;$("message").className="notice"+(error?" error":"");}
+function codeFor(device){return device.slice(0,12).toUpperCase().match(/.{1,4}/g).join("-");}
+function validRequest(v){return v && typeof v==="object" && typeof v.device_id==="string" && HEX.test(v.device_id) && typeof v.proof_hash==="string" && HEX.test(v.proof_hash) && Number.isSafeInteger(v.created_at) && Date.now()>=v.created_at && Date.now()-v.created_at<TTL;}
+function forgetRequest(){request=null;try{sessionStorage.removeItem(STORAGE)}catch{}$("confirmCode").checked=false;}
+// Accept only the two expected 256-bit hex fields. Some Windows URL
+// handlers escape the whole fragment or its separators. Decode narrowly
+// and never interpret arbitrary parameters, redirects, or credentials.
+function parseActivationFragment(fragment){
+ if(typeof fragment!=="string"||!fragment||fragment.length>1024)return null;
+ let candidate=fragment;
+ for(let i=0;i<3;i++){
+  const text=candidate.replace(/^#/,"").replace(/&amp;(?=(?:device_id|proof_hash)=)/g,"&");
+  let m=/^device_id=([0-9a-fA-F]{64})&proof_hash=([0-9a-fA-F]{64})$/.exec(text);
+  if(m)return {device_id:m[1].toLowerCase(),proof_hash:m[2].toLowerCase(),created_at:Date.now()};
+  m=/^proof_hash=([0-9a-fA-F]{64})&device_id=([0-9a-fA-F]{64})$/.exec(text);
+  if(m)return {device_id:m[2].toLowerCase(),proof_hash:m[1].toLowerCase(),created_at:Date.now()};
+  // A compact, delimiter-safe format for future native builds.
+  m=/^mv1=([0-9a-fA-F]{64})\.([0-9a-fA-F]{64})$/.exec(text);
+  if(m)return {device_id:m[1].toLowerCase(),proof_hash:m[2].toLowerCase(),created_at:Date.now()};
+  try{const decoded=decodeURIComponent(candidate);if(decoded===candidate)break;candidate=decoded}catch{break}
+ }
+ return null;
+}
+function fragmentDiagnostic(fragment){
+ let sample=fragment.slice(0,1024);
+ for(let i=0;i<2;i++){try{let next=decodeURIComponent(sample);if(next===sample)break;sample=next}catch{break}}
+ const d=/(?:^|[&#])device_id=([0-9a-fA-F]*)/.exec(sample);
+ const p=/(?:^|[&#])proof_hash=([0-9a-fA-F]*)/.exec(sample.replace(/&amp;/g,"&"));
+ // The diagnostic contains only bounded lengths, never hashes or full URLs.
+ const length=v=>v?String(Math.min(v[1].length,1024)):"missing";
+ return "Link check: "+Math.min(fragment.length,1025)+" characters; device field "+length(d)+"; proof field "+length(p)+".";
+}
+function readRequest(){
+ const hash=location.hash.slice(1);
+ if(hash){
+  try{
+   const next=parseActivationFragment(hash);
+   if(!validRequest(next))throw Error();
+   request=next;try{sessionStorage.setItem(STORAGE,JSON.stringify(next))}catch{}
+   $("confirmCode").checked=false;
+   $("message").hidden=true;
+  }catch{
+   forgetRequest();
+   showMessage("Invalid activation request. Open a fresh activation link from Melody Vault. "+fragmentDiagnostic(hash),true);
+  }
+  history.replaceState(null,"",location.pathname+location.search);
+ }else{
+  try{const v=JSON.parse(sessionStorage.getItem(STORAGE)||"null");if(validRequest(v))request=v;else forgetRequest()}catch{forgetRequest()}
+ }
+}
+readRequest();
+function sync(){
+ if(request&&!validRequest(request)){forgetRequest();showMessage("Activation request expired. Open a fresh activation link from Melody Vault.",true);}
+ $("activation").hidden=!request;
+ if(request){
+  $("activationCode").textContent=codeFor(request.device_id);
+  $("activationStatus").textContent=!verifiedUser?"Sign in to your account first.":!ready?"Activation is not enabled during this test.":!access?"This account does not have active Melody Vault access.":"";
+ }
+ $("confirmCode").disabled=busy||refreshing||!ready||!access||!verifiedUser;
+ $("approve").disabled=!request||!verifiedUser||!ready||!access||busy||refreshing||!$("confirmCode").checked;
+ $("refresh").disabled=busy||refreshing;
+ $("dismiss").disabled=busy;
+ document.querySelectorAll("[data-deactivate]").forEach(b=>{b.disabled=busy||refreshing||!ready||!verifiedUser});
+}
+function formatDate(v){return v?new Date(v).toLocaleString():"Not renewed yet";}
+function renderDevices(){
+ const target=$("devices");target.replaceChildren();
+ $("deviceCount").textContent=verifiedUser?deviceData.length+" of 2 computers registered.":"Sign in to view your devices.";
+ for(const d of deviceData){
+  const card=document.createElement("div");card.className="device";
+  const title=document.createElement("strong");title.textContent="Computer "+codeFor(d.device_id);card.append(title);
+  for(const value of ["Approved: "+formatDate(d.approved_at),"Last renewal: "+formatDate(d.last_renewed_at)]){let p=document.createElement("p");p.textContent=value;card.append(p)}
+  const b=document.createElement("button");b.type="button";b.className="secondary";b.dataset.deactivate="1";b.textContent="Deactivate computer";b.onclick=()=>deactivate(d.device_id);card.append(b);
+  target.append(card);
+ }
+ sync();
+}
+if(!window.supabase){$("accountStatus").textContent="Account service could not load. Refresh this page.";sync();return}
+const client=window.supabase.createClient(PROJECT,PUBLIC_KEY,{auth:{detectSessionInUrl:false}});
+async function call(action,token,extra={}){
+ const r=await fetch(API,{method:"POST",cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(12000),headers:{"Content-Type":"application/json",apikey:PUBLIC_KEY,Authorization:"Bearer "+token},body:JSON.stringify({action,...extra})});
+ let data;try{data=await r.json()}catch{throw Error("invalid_response")}
+ if(!r.ok)throw Error(typeof data.status==="string"?data.status:"license_unavailable");
+ return data;
+}
+async function sessionFor(expected){
+ const {data:{session},error}=await client.auth.getSession();
+ if(error||!session||typeof session.access_token!=="string")throw Error("sign_in_required");
+ const {data:{user},error:userError}=await client.auth.getUser(session.access_token);
+ if(userError||!user||!user.email_confirmed_at||user.is_anonymous||expected&&expected!==user.id)throw Error("sign_in_required");
+ return {token:session.access_token,user};
+}
+async function refresh(){
+ if(busy||refreshing){refreshAgain=true;return}
+ refreshing=true;const run=++tick;ready=false;access=false;
+ $("serviceStatus").hidden=true;$("accountStatus").textContent="Checking account…";sync();
+ try{
+  const {token,user}=await sessionFor();if(run!==tick)return;
+  if(verifiedUser!==user.id){$("confirmCode").checked=false;deviceData=[]}
+  verifiedUser=user.id;
+  $("accountStatus").textContent="Signed in as "+(user.email||"verified customer");
+  $("signIn").hidden=true;
+  const [health,list]=await Promise.all([call("health",token),call("list",token)]);
+  if(run!==tick)return;
+  if(health.status!=="LICENSE_KEY_PAIR_READY"||health.signing_self_test!==true||health.device_management_ready!==true||
+     list.status!=="ok"||typeof list.has_access!=="boolean"||!Array.isArray(list.devices)||list.devices.length>2||
+     list.devices.some(d=>!d||typeof d.device_id!=="string"||!HEX.test(d.device_id)))throw Error("invalid_response");
+  ready=health.license_issuance_enabled===true;access=list.has_access;deviceData=list.devices;
+  $("serviceStatus").hidden=false;
+  $("serviceStatus").textContent=(access?"Melody Vault access verified. ":"This account does not have active Melody Vault access. ")+(ready?"License activation is available.":"Activation is currently locked for testing.");
+ }catch(e){
+  ready=false;access=false;deviceData=[];
+  if(e.message==="sign_in_required"){
+   verifiedUser=null;$("confirmCode").checked=false;$("accountStatus").textContent="Sign in to your Melody Vault account."; $("signIn").hidden=false;
+  }else{$("serviceStatus").hidden=false;$("serviceStatus").textContent="License server could not be checked. Click Refresh account to retry.";}
+ }finally{
+  refreshing=false;lastChecked=Date.now();renderDevices();
+  if(refreshAgain){refreshAgain=false;setTimeout(refresh,0);}
+ }
+}
+function friendly(code) {
+ return ({sign_in_required:"Sign in again to continue.",verified_email_required:"Verify your account email first.",no_access:"This account does not have active Melody Vault access.",device_limit:"Two computers are already registered. Deactivate one before approving another.",proof_unavailable:"This activation request was already used or is no longer valid. Open a new link from the plugin.",license_issuance_disabled:"Activation is temporarily disabled.",license_unavailable:"The license server is unavailable. Please try again."})[code]||"The license request could not be completed. Please try again.";
+}
+async function approve(){
+ if(busy||refreshing||!request||!validRequest(request)||!verifiedUser||!ready||!access||!$("confirmCode").checked)return sync();
+ const current=request, expected=verifiedUser;
+ busy=true;sync();
+ try{
+  const {token}=await sessionFor(expected);
+  if(!validRequest(current))throw Error("expired");
+  const r=await call("approve",token,{device_id:current.device_id,proof_hash:current.proof_hash});
+  if(r.status!=="approved")throw Error("invalid_response");
+  forgetRequest();showMessage("Computer approved. Return to Melody Vault and check activation.");
+ }catch(e){showMessage(e.message==="expired"?"Request expired. Open a fresh link from the plugin.":friendly(e.message),true);}
+ finally{busy=false;sync();await refresh();}
+}
+async function deactivate(device){
+ if(busy||refreshing||!verifiedUser||!ready||!deviceData.some(d=>d.device_id===device))return;
+ if(!window.confirm("Deactivate computer "+codeFor(device)+"? Its online renewals will stop. A cached offline license can remain usable until it expires."))return;
+ const expected=verifiedUser;busy=true;sync();
+ try{
+  const {token}=await sessionFor(expected), result=await call("deactivate",token,{device_id:device});
+  if(result.status!=="deactivated")throw Error("invalid_response");
+  showMessage("Computer deactivated. Its activation slot is available.");
+ }catch(e){showMessage(friendly(e.message),true);}
+ finally{busy=false;sync();await refresh();}
+}
+$("confirmCode").onchange=sync;
+$("approve").onclick=approve;
+$("dismiss").onclick=()=>{forgetRequest();sync();showMessage("Activation request canceled.")};
+$("refresh").onclick=refresh;
+client.auth.onAuthStateChange((event,session)=>{
+ // Do not await inside the SDK's auth callback. A repeated same-account
+ // SIGNED_IN event must not destroy an in-progress confirmation.
+ if(event==="SIGNED_OUT"||event==="INITIAL_SESSION"||(event==="SIGNED_IN"&&session?.user?.id!==verifiedUser)){
+  if(event==="SIGNED_OUT"||(event==="SIGNED_IN"&&verifiedUser&&session?.user?.id!==verifiedUser)){
+   ++tick;verifiedUser=null;ready=false;access=false;deviceData=[];$("confirmCode").checked=false;renderDevices()
+  }
+  setTimeout(refresh,0);
+ }
+});
+// Clicking Activate computer again can navigate an existing tab only to
+// a different fragment. The browser does not rerun the initial script.
+window.addEventListener("hashchange",()=>{
+ if(!location.hash)return;
+ if(busy){history.replaceState(null,"",location.pathname+location.search);return;}
+ readRequest();sync();refresh();
+});
+window.addEventListener("focus",()=>{if(Date.now()-lastChecked>1500)refresh()});
+sync();refresh();
+})();
+</script>
+</body>
+</html>
